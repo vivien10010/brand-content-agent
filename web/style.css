@@ -190,7 +190,7 @@ mark.pen {
 }
 mark.pen.low { border-bottom-color: var(--pen-soft); text-decoration-color: var(--pen-soft); }
 .stamp {
-  position: absolute; top: 10px; right: 12px; transform: rotate(-8deg);
+  position: absolute; bottom: 10px; right: 12px; transform: rotate(-8deg);
   border: 2px solid var(--ok); color: var(--ok); padding: 1px 8px;
   font: 700 13px/1.5 var(--sans); letter-spacing: 0.2em; border-radius: 3px;
   opacity: 0.85; background: rgba(255, 255, 255, 0.72);
@@ -207,7 +207,7 @@ mark.pen.low { border-bottom-color: var(--pen-soft); text-decoration-color: var(
 .score-row { display: flex; align-items: center; gap: 14px; margin: 12px 0 14px; }
 .score { display: flex; align-items: baseline; gap: 6px; }
 .score b { font: 700 32px/1 var(--sans); font-variant-numeric: tabular-nums; }
-.score span { font-size: 12px; color: var(--ink-3); }
+.score span { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
 .llm-notes { margin: 0; font-size: 12px; color: var(--ink-2); }
 .final { margin-top: 4px; display: grid; gap: 6px; }
 .final-sheet { border-top: 3px solid var(--ok); }

@@ -627,7 +627,7 @@
     $('#kit-button').addEventListener('click', openKit);
     $('#config-button').addEventListener('click', openConfig);
     $('#kit-close').addEventListener('click', () => closeDrawer('#kit-drawer'));
-    $('#config-close').addEventListener('click', () => closeDrawer('#config-drawer'));
+    $('#config-close')?.addEventListener('click', () => closeDrawer('#config-drawer'));
     $('#scrim').addEventListener('click', () => {
       closeDrawer('#kit-drawer');
       closeDrawer('#config-drawer');
@@ -660,12 +660,36 @@
     bindEvents();
     $('#brief').value = SAMPLE_BRIEF;
     updateMoreCount();
+    // 截图 / 演示用：?demo=1 同步预渲染一次生成结果（load 前完成，便于无头截图）
+    if (new URLSearchParams(location.search).get('demo') === '1') {
+      demoStatic();
+    }
     try {
       const health = await api('/api/health');
       state.health = health;
       applyHealth(health);
     } catch (error) {
       toast('连接服务失败：' + error.message, 5000);
+    }
+  }
+
+  function demoStatic() {
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/generate', false);
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      xhr.send(JSON.stringify({
+        brief: $('#brief').value.trim(),
+        platforms: selectedPlatforms().length ? selectedPlatforms() : ['小红书'],
+        options: readOptions(),
+      }));
+      const data = JSON.parse(xhr.responseText || '{}');
+      state.items = Array.isArray(data.items) ? data.items : [];
+      state.active = 0;
+      renderTabs();
+      if (state.items.length) renderItem(state.items[0]);
+    } catch (error) {
+      /* 演示预渲染失败不影响正常使用 */
     }
   }
 
