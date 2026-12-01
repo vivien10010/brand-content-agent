@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: 语法检查
+        run: python -m compileall -q agent server.py
+
+      - name: 单元测试（演示模式，不联网）
+        run: python -m unittest discover -s tests -v
+
+      - name: 命令行冒烟（演示模式）
+        run: python -m agent.cli --brief "轻甜 0 糖奶茶新品上市，主打 0 蔗糖、冷萃茶底" --all --mock --out /tmp/run.md

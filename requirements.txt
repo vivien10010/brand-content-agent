@@ -1,2 +1,2 @@
-﻿streamlit>=1.30.0
-openai>=1.0.0
+# 本项目只依赖 Python 标准库（3.10+），无需安装任何第三方包。
+# 保留此文件是为了明确这一点，并方便 `pip install -r requirements.txt` 不报错。

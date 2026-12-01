@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>品牌内容创作 Agent</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="progress" id="progress" hidden><i></i></div>
+
+<header class="topbar">
+  <div class="brand">
+    <h1>品牌内容创作 Agent</h1>
+    <p class="tagline">一条 Brief，写出能直接发布的稿子，发布前先校一遍</p>
+  </div>
+  <nav class="views" aria-label="功能">
+    <button class="view-tab is-active" data-view="create" aria-selected="true">创作</button>
+    <button class="view-tab" data-view="calendar" aria-selected="false">一周日历</button>
+    <button class="view-tab" data-view="history" aria-selected="false">历史记录</button>
+  </nav>
+  <div class="status">
+    <span class="mode" id="mode-badge">连接中</span>
+    <button class="ghost" id="kit-button">品牌资料</button>
+    <button class="ghost" id="config-button">模型设置</button>
+  </div>
+</header>
+
+<main class="app">
+  <!-- ================= 创作 ================= -->
+  <section class="view is-active" id="view-create">
+    <aside class="brief-sheet">
+      <label class="field-label" for="brief">Brief</label>
+      <textarea id="brief" rows="9" spellcheck="false" placeholder="写清楚：什么产品、什么卖点、给谁看、想达成什么"></textarea>
+
+      <details class="more">
+        <summary>更多要求<span class="more-count" id="more-count"></span></summary>
+        <label class="field">内容目标<input id="opt-goal" placeholder="例如：新品种草"></label>
+        <label class="field">受众补充<input id="opt-audience" placeholder="例如：刚工作的职场新人"></label>
+        <label class="field">促销与行动号召<input id="opt-offer" placeholder="例如：首发买二赠杯套"></label>
+        <label class="field">必须写到<input id="opt-must" placeholder="逗号分隔，例如：0 蔗糖, 冷萃茶底"></label>
+        <label class="field">不要出现<input id="opt-avoid" placeholder="逗号分隔"></label>
+        <label class="field">创意强度<output id="opt-creativity-out">6</output><input type="range" id="opt-creativity" min="1" max="10" value="6"></label>
+        <label class="field">变体编号<input type="number" id="opt-variant" min="1" value="1"></label>
+      </details>
+
+      <p class="field-label">目标平台</p>
+      <div class="platforms" role="group" aria-label="目标平台">
+        <button class="chip is-on" data-platform="小红书"><i style="--c:var(--xhs)"></i>小红书</button>
+        <button class="chip is-on" data-platform="公众号"><i style="--c:var(--gzh)"></i>公众号</button>
+        <button class="chip is-on" data-platform="抖音"><i style="--c:var(--dy)"></i>抖音</button>
+        <button class="chip is-on" data-platform="微博"><i style="--c:var(--wb)"></i>微博</button>
+      </div>
+
+      <button class="primary" id="generate">生成内容</button>
+      <p class="hint" id="generate-status" aria-live="polite">演示模式：不调用模型，用示例内容走一遍流程</p>
+    </aside>
+
+    <div class="workbench">
+      <div class="result-tabs" id="result-tabs" hidden role="tablist" aria-label="查看各平台结果"></div>
+
+      <div class="empty" id="stage-empty">
+        <p class="empty-lead">先想清楚，再落笔，再校一遍。</p>
+        <ol class="empty-steps">
+          <li><b>规划</b>人群、洞察、三个角度，推荐一个开头钩子</li>
+          <li><b>初稿</b>按平台规范写出一篇能直接发的稿子</li>
+          <li><b>审校</b>极限词、功效宣称、数据依据、字数格式，逐条标出来并给出终稿</li>
+        </ol>
+        <p class="empty-hint">Brief 已经填好一条示例，点「生成内容」开始。</p>
+      </div>
+
+      <ol class="stages" id="stage-list" hidden>
+        <li class="stage stage-plan">
+          <header class="stage-head"><span class="num">1</span><h2>规划</h2></header>
+          <div class="plan" id="plan"></div>
+        </li>
+
+        <li class="stage stage-draft">
+          <header class="stage-head"><span class="num">2</span><h2>初稿</h2><p class="stage-note">可以直接在这张稿子上改</p></header>
+          <div class="sheet">
+            <div class="sheet-strip"><span id="draft-platform"></span><span id="draft-count"></span></div>
+            <div class="draft" id="draft" contenteditable="true" spellcheck="false"></div>
+          </div>
+          <div class="actions">
+            <button class="primary" id="recheck">保存并重新审校</button>
+            <button class="ghost" id="copy-draft">复制全文</button>
+          </div>
+        </li>
+
+        <li class="stage stage-proof">
+          <header class="stage-head"><span class="num">3</span><h2>审校</h2><p class="stage-note" id="proof-note"></p></header>
+          <div class="proof">
+            <div class="proof-sheet">
+              <div class="stamp" id="stamp" hidden></div>
+              <div class="proof-text" id="proof-text"></div>
+            </div>
+            <ul class="notes" id="proof-notes"></ul>
+          </div>
+          <div class="score-row">
+            <div class="score"><b id="score">–</b><span>规则得分</span></div>
+            <p class="llm-notes" id="llm-notes"></p>
+          </div>
+          <div class="final">
+            <p class="field-label">终稿</p>
+            <div class="sheet final-sheet"><div class="final-text" id="final-text"></div></div>
+          </div>
+          <div class="actions">
+            <button class="primary" id="accept-final">采用终稿</button>
+            <button class="ghost" id="save-history">保存到历史记录</button>
+            <button class="ghost" id="export-md">导出 Markdown</button>
+          </div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- ================= 一周日历 ================= -->
+  <section class="view" id="view-calendar">
+    <div class="cal-head">
+      <p class="cal-lead">用左边的 Brief 安排接下来几天的内容。每一天写什么平台、什么角度、怎么开头。</p>
+      <label class="field inline">天数
+        <select id="cal-days"><option value="5">5 天</option><option value="7" selected>7 天</option><option value="14">14 天</option></select>
+      </label>
+      <button class="primary" id="cal-generate">生成日历</button>
+      <button class="ghost" id="cal-export" hidden>导出 CSV</button>
+      <button class="ghost" id="cal-save" hidden>保存到历史记录</button>
+      <span class="hint" id="cal-status" aria-live="polite"></span>
+    </div>
+    <div class="cal-result" id="cal-result"></div>
+  </section>
+
+  <!-- ================= 历史记录 ================= -->
+  <section class="view" id="view-history">
+    <div class="cal-head">
+      <p class="cal-lead">保存在本机 output/runs 目录里的运行记录。</p>
+      <button class="ghost" id="history-refresh">刷新</button>
+    </div>
+    <div id="history-list" class="history"></div>
+  </section>
+</main>
+
+<div class="scrim" id="scrim" hidden></div>
+
+<aside class="drawer" id="kit-drawer" hidden aria-labelledby="kit-title">
+  <h2 id="kit-title">品牌资料</h2>
+  <p class="drawer-note">写在这里的内容会约束每一次生成；语气手册里“禁止……”那几行引号内的词会被当作禁用词。</p>
+  <label class="field">品牌语气手册<textarea id="kit-voice" rows="12"></textarea></label>
+  <label class="field">产品事实<textarea id="kit-product" rows="8"></textarea></label>
+  <label class="field">禁用词（一行一个）<textarea id="kit-banned" rows="5"></textarea></label>
+  <div class="actions"><button class="primary" id="kit-save">保存品牌资料</button><button class="ghost" id="kit-close">取消</button></div>
+</aside>
+
+<aside class="drawer" id="config-drawer" hidden aria-labelledby="cfg-title">
+  <h2 id="cfg-title">模型设置</h2>
+  <p class="drawer-note">任何 OpenAI 兼容接口都可以。Key 只保存在本次运行的内存里，不会写入文件；也可以写进项目根目录的 .env。</p>
+  <label class="field">接口地址<input id="cfg-base" placeholder="https://open.bigmodel.cn/api/paas/v4"></label>
+  <label class="field">模型名<input id="cfg-model" placeholder="glm-4-flash"></label>
+  <label class="field">API Key<input id="cfg-key" type="password" autocomplete="off" placeholder="留空则沿用当前 Key"></label>
+  <label class="check"><input type="checkbox" id="cfg-mock"> 使用演示模式（不调用模型）</label>
+  <div class="actions"><button class="primary" id="cfg-save">保存设置</button><button class="ghost" id="cfg-close">取消</button></div>
+</aside>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

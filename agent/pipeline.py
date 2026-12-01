@@ -1,120 +1,232 @@
-﻿"""Agent 三步工作流：内容规划 -> 初稿写作 -> 合规审核。"""
-from .llm import chat, get_llm_mode
-from .prompts import PLATFORM_GUIDES, PLAN_SYSTEM, WRITE_SYSTEM_TEMPLATE, REVIEW_SYSTEM_TEMPLATE
+"""三步工作流：内容规划 -> 初稿写作 -> 合规审校（规则 + 模型）。
+
+每一步的输入输出都是结构化数据，界面可以逐字段展示，规则引擎可以精确定位问题。
+人在环里：初稿可以直接改，改完调用 review_text 重新审校。
+"""
+from __future__ import annotations
+
+import re
+import time
+
+from . import compliance, mock, prompts
+from .knowledge import BrandKit
+from .llm import LLMClient, LLMError
+
+_HASHTAG = re.compile(r"#[^\s#]+")
+_SPACES = re.compile(r"[ \t]{2,}")
+
+DEFAULT_OPTIONS = {
+    "goal": "",
+    "audience": "",
+    "must_include": [],
+    "avoid_terms": [],
+    "offer": "",
+    "creativity": 6,
+    "variant": 1,
+    "llm_review": True,
+}
+DIMENSIONS = ("品牌语气", "事实边界", "平台适配", "转化路径", "内容质量")
+SCORE_KEYS = ("brand_voice", "facts", "platform", "cta", "quality")
 
 
-def run_pipeline(brief: str, platform: str, brand_voice: str, product_info: str) -> dict:
-    """执行完整工作流，返回 plan / draft / review 三个阶段的文本。"""
-    if get_llm_mode() == "openai":
-        plan = chat(PLAN_SYSTEM, f"产品 Brief：{brief}\n目标平台：{platform}")
-        write_sys = WRITE_SYSTEM_TEMPLATE.format(
-            platform=platform,
-            guide=PLATFORM_GUIDES[platform],
-            brand_voice=brand_voice,
-            product_info=product_info,
-        )
-        draft = chat(write_sys, f"产品 Brief：{brief}\n内容规划：{plan}")
-        review_sys = REVIEW_SYSTEM_TEMPLATE.format(platform=platform, brand_voice=brand_voice)
-        review = chat(review_sys, f"产品 Brief：{brief}\n初稿：{draft}")
-        return {"plan": plan, "draft": draft, "review": review}
+def normalize_options(options: dict | None) -> dict:
+    merged = dict(DEFAULT_OPTIONS)
+    for key, value in (options or {}).items():
+        if key in merged and value is not None:
+            merged[key] = value
+    for key in ("must_include", "avoid_terms"):
+        value = merged[key]
+        if isinstance(value, str):
+            merged[key] = [part.strip() for part in value.replace("，", ",").replace("、", ",").split(",") if part.strip()]
+        else:
+            merged[key] = [str(item).strip() for item in value if str(item).strip()]
+    for key in ("goal", "audience", "offer"):
+        merged[key] = str(merged[key]).strip()
+    try:
+        merged["creativity"] = max(1, min(10, int(merged["creativity"])))
+    except (TypeError, ValueError):
+        merged["creativity"] = 6
+    try:
+        merged["variant"] = max(1, int(merged["variant"]))
+    except (TypeError, ValueError):
+        merged["variant"] = 1
+    merged["llm_review"] = bool(merged["llm_review"])
+    return merged
+
+
+def normalize_draft(value, platform: str) -> dict:
+    """把模型返回的内容整理成 {title, body, hashtags}，容忍字段缺失和双重转义的换行。"""
+    if not isinstance(value, dict):
+        value = {"body": str(value or "")}
+    title = str(value.get("title") or "").strip()
+    body = str(value.get("body") or "").strip().replace("\\n", "\n")
+    raw_tags = value.get("hashtags") or []
+    if isinstance(raw_tags, str):
+        raw_tags = [part for part in raw_tags.replace("，", " ").replace(",", " ").split() if part]
+    hashtags = [str(tag).strip().lstrip("#") for tag in raw_tags if str(tag).strip().lstrip("#")]
+    if platform == "微博":
+        title = ""
+    return {"title": title, "body": body, "hashtags": hashtags}
+
+
+def render_draft(draft: dict, platform: str) -> str:
+    """把结构化稿件排成可直接复制发布的文本。"""
+    parts = []
+    if draft.get("title"):
+        parts.append(draft["title"].strip())
+    if draft.get("body"):
+        parts.append(draft["body"].strip())
+    tags = ["#" + tag for tag in draft.get("hashtags", [])]
+    if tags:
+        parts.append(" ".join(tags))
+    return " ".join(parts) if platform == "微博" else "\n\n".join(parts)
+
+
+def parse_text(text: str, platform: str) -> dict:
+    """把人改过的纯文本还原成结构化稿件：第一行是标题，# 开头的词是话题标签。"""
+    text = (text or "").strip()
+    hashtags = [tag.lstrip("#") for tag in _HASHTAG.findall(text)]
+    body_text = _HASHTAG.sub("", text)
+    body_text = _SPACES.sub(" ", body_text).strip()
+    lines = [line.strip() for line in body_text.splitlines() if line.strip()]
+    title = ""
+    if platform != "微博" and len(lines) >= 2:
+        title, body = lines[0], "\n".join(lines[1:])
+    else:
+        body = "\n".join(lines)
+    return {"title": title, "body": body, "hashtags": hashtags}
+
+
+def plan(brief: str, platform: str, kit: BrandKit, llm: LLMClient, options: dict) -> dict:
+    if not llm.live:
+        return mock.mock_plan(brief, platform, options.get("variant", 1))
+    system, user = prompts.plan_prompt(brief, platform, kit.voice, kit.product, options)
+    value = llm.chat_json(system, user)
+    angles = value.get("angles") if isinstance(value, dict) else None
+    if not isinstance(angles, list) or not angles:
+        raise LLMError("模型返回的规划缺少 angles，请重试")
+    value["angles"] = [
+        {"name": str(a.get("name", "")).strip(), "hook": str(a.get("hook", "")).strip(), "why": str(a.get("why", "")).strip()}
+        for a in angles if isinstance(a, dict)
+    ]
+    value.setdefault("audience", "")
+    value.setdefault("insight", "")
+    value.setdefault("recommended", "")
+    value.setdefault("reason", "")
+    value.setdefault("avoid", [])
+    value.setdefault("publish_tip", "")
+    return value
+
+
+def write(brief: str, platform: str, plan_data: dict, kit: BrandKit, llm: LLMClient, options: dict) -> dict:
+    if not llm.live:
+        return mock.mock_draft(brief, platform, options.get("variant", 1))
+    system, user = prompts.write_prompt(brief, platform, plan_data, kit.voice, kit.product, options)
+    return normalize_draft(llm.chat_json(system, user), platform)
+
+
+def review(draft: dict, platform: str, kit: BrandKit, llm: LLMClient, options: dict, facts: str) -> dict:
+    """规则检查 -> 模型审核 -> 终稿再过一遍规则。模型审核失败时保留初稿并记录原因。"""
+    banned_extra = kit.banned_terms()
+    common = dict(
+        must_include=options.get("must_include", []),
+        avoid_terms=options.get("avoid_terms", []),
+        facts=facts,
+        title=draft.get("title", ""),
+    )
+    draft_text = render_draft(draft, platform)
+    rules = compliance.review_compliance(draft_text, platform, extra_banned=banned_extra, **common)
+    llm_review, error = None, None
+    final = dict(draft)
+    if not llm.live:
+        # 演示模式：用固定示例审校完整演示“标红 → 改写终稿”的流程
+        llm_review = mock.mock_review(draft, rules)
+        final = normalize_draft(llm_review.get("final") or draft, platform)
+    elif options.get("llm_review", True):
+        try:
+            system, user = prompts.review_prompt(platform, draft_text, compliance.summarize(rules), kit.voice, kit.product, options)
+            llm_review = _normalize_review(llm.chat_json(system, user))
+            final = normalize_draft(llm_review["final"], platform) if llm_review.get("final") else dict(draft)
+        except LLMError as exc:
+            error = str(exc)
+    final_text = render_draft(final, platform)
+    final_rules = compliance.review_compliance(final_text, platform, extra_banned=banned_extra, **common)
     return {
-        "plan": _mock_plan(brief, platform),
-        "draft": _mock_write(brief, platform),
-        "review": _mock_review(platform),
+        "rules": rules,
+        "llm": llm_review,
+        "error": error,
+        "final": final,
+        "final_text": final_text,
+        "final_rules": final_rules,
+        "passed": bool(final_rules["passed"]),
     }
 
 
-def _mock_plan(brief: str, platform: str) -> str:
-    return f"""【目标人群画像】
-18-30 岁一二线城市年轻用户，关注健康生活方式，愿意为品质买单。
+def _normalize_review(value) -> dict:
+    if not isinstance(value, dict):
+        raise LLMError("模型返回的审核结果不是 JSON 对象")
+    issues = []
+    for item in value.get("issues") or []:
+        if isinstance(item, dict) and item.get("problem"):
+            issues.append({
+                "dimension": str(item.get("dimension") or "内容质量").strip(),
+                "severity": str(item.get("severity") or "medium").lower(),
+                "problem": str(item.get("problem")).strip(),
+                "fix": str(item.get("fix") or "").strip(),
+            })
+    raw_scores = value.get("scores") if isinstance(value.get("scores"), dict) else {}
+    scores = {}
+    for key in SCORE_KEYS:
+        try:
+            scores[key] = max(1, min(5, int(raw_scores.get(key, 0))))
+        except (TypeError, ValueError):
+            scores[key] = 0
+    final = value.get("final") if isinstance(value.get("final"), dict) else None
+    return {
+        "verdict": "pass" if str(value.get("verdict", "")).lower().startswith("pass") and not issues else "revise",
+        "issues": issues,
+        "scores": scores,
+        "final": final,
+        "notes": str(value.get("notes") or "").strip(),
+    }
 
-【核心痛点】
-想享受美味但担心糖分摄入，怕"放纵一次毁三天"。
 
-【推荐的 3 个内容角度】
-1. 场景代入：加班/下午茶场景，让用户立刻代入"这就是我"
-2. 对比反差：同类产品横评，突出核心差异点
-3. 情绪共鸣：把产品变成"对自己好一点"的小奖励
-
-【最终选用角度与开头钩子】
-角度：场景代入 + 对自己好一点的情绪价值。
-开头钩子：用一个真实瞬间切入，前 3 秒让用户想到自己。
-
-（说明：当前为演示模式，未接入真实 LLM。设置 OPENAI_API_KEY 后会基于你的 Brief 生成真实规划。）"""
+def review_text(text: str, platform: str, kit: BrandKit, llm: LLMClient, options: dict, brief: str) -> dict:
+    """人改完稿子后重新审校：把纯文本还原成结构化稿件，再走一遍 review。"""
+    draft = parse_text(text, platform)
+    facts = f"{kit.product}\n{brief}"
+    result = review(draft, platform, kit, llm, options, facts)
+    result["draft"] = draft
+    result["draft_text"] = render_draft(draft, platform)
+    return result
 
 
-def _mock_write(brief: str, platform: str) -> str:
-    if platform == "小红书":
-        return _mock_xhs(brief)
-    if platform == "抖音":
-        return _mock_dy(brief)
-    if platform == "公众号":
-        return _mock_gzh(brief)
-    return _mock_wb(brief)
+def generate(brief: str, platform: str, kit: BrandKit | None = None, llm: LLMClient | None = None, options: dict | None = None) -> dict:
+    """为单个平台跑完整三步，返回可直接保存 / 展示的结果。"""
+    from .prompts import PLATFORMS
+
+    if platform not in PLATFORMS:
+        raise ValueError(f"不支持的平台：{platform}")
+    kit = kit or BrandKit.load()
+    llm = llm or LLMClient()
+    options = normalize_options(options)
+    started = time.perf_counter()
+    plan_data = plan(brief, platform, kit, llm, options)
+    draft = write(brief, platform, plan_data, kit, llm, options)
+    review_result = review(draft, platform, kit, llm, options, facts=f"{kit.product}\n{brief}")
+    elapsed = int((time.perf_counter() - started) * 1000)
+    calls = (3 if options.get("llm_review", True) else 2) if llm.live else 0
+    return {
+        "platform": platform,
+        "brief": brief,
+        "options": options,
+        "plan": plan_data,
+        "draft": draft,
+        "draft_text": render_draft(draft, platform),
+        "review": review_result,
+        "meta": {"mode": llm.mode, "model": llm.model if llm.live else "演示模式", "elapsed_ms": elapsed, "calls": calls},
+    }
 
 
-def _mock_xhs(brief: str) -> str:
-    return f"""标题：谁懂啊！0 糖也能好喝到跺脚
-
-正文：
-姐妹们，我真的找到本命了！
-
-{brief}——本来没抱期待，结果一口下去直接封神。
-
-口感是那种清爽不齁的甜，喝完完全没有负罪感。
-下午茶来一杯，加班的快乐直接拉满。
-
-已经回购第 3 箱了，真心建议蹲一个！
-
-#低糖生活 #下午茶推荐 #办公室零食 #好物分享"""
-
-def _mock_dy(brief: str) -> str:
-    return f"""【画面：手拿产品怼镜头】
-【口播】还在喝全是糖的奶茶？停一下！
-
-【画面：产品特写】
-【口播】{brief}，0 糖也好喝到离谱。
-
-【画面：办公室场景】
-【口播】下午犯困来一杯，快乐又不胖，谁懂这个含金量！
-
-【画面：举起产品】
-【口播】评论区告诉我，你能忍住不回购吗？"""
-
-def _mock_gzh(brief: str) -> str:
-    return f"""标题：0 糖时代，好喝和健康终于不冲突了
-
-副标题：{brief}
-
-每到下午三四点，总想喝点什么犒劳自己。
-但一想到糖分，快乐瞬间打了折。
-
-这一次，我们决定把选择权还给你。
-{brief}，用清爽的甜感替代负担，让每一口都心安理得。
-
-好喝，不该以健康为代价。
-点击文末链接，把这份安心带回家。"""
-
-def _mock_wb(brief: str) -> str:
-    return f"""下午茶自由有了！{brief}，0 糖也好喝到跺脚，快乐不打折。转发抽 3 位送同款！#0糖也好喝 #下午茶自由"""
-
-def _mock_review(platform: str) -> str:
-    return """【品牌语气检查】
-整体符合"真诚、轻快、不说教"的语气要求，未发现绝对化用词。
-
-【事实检查】
-卖点均来自产品资料，未发现编造功效的问题。
-
-【平台合规】
-未发现医疗功效宣称或广告法禁用词，通过。
-
-【爆款潜力评分】
-- 标题：4/5（有情绪词，可再加强数字对比）
-- 开头：4/5（前 3 秒钩子清晰）
-- 结构：4/5（节奏紧凑，分段合理）
-- 互动引导：3/5（可增加具体提问式引导）
-- 总分：15/20
-
-【修改后终稿】
-终稿已在初稿基础上微调：强化了标题数字对比，结尾增加了提问式互动引导。
-接入真实 LLM 后，此步骤会逐条对照品牌语气手册输出完整审核报告和改写终稿。"""
+def generate_many(brief: str, platforms: list[str], kit: BrandKit | None = None, llm: LLMClient | None = None, options: dict | None = None) -> list[dict]:
+    return [generate(brief, platform, kit, llm, options) for platform in platforms]
